@@ -1476,3 +1476,101 @@ describe('regressions: insert missing plan rows (#1163) — adversarial: partial
     assert.equal(archivedRows.length, 2, `Archived section row count changed:\n${archivedSection}`);
   });
 });
+
+// regressions: phase header parenthetical before the colon (#1729)
+//
+// A ROADMAP phase header may carry a parenthetical cluster/lane tag BETWEEN
+// the phase number and the colon: `### Phase 26 (Cluster B): Engine-adapter
+// caveats`. The tag is metadata, not part of the title. Every phase-header
+// regex built `Phase\s+<num>` immediately followed by `:` (or `[:\s]`) with
+// no tolerance for a `(...)` group, so the resolver returned `found:false`
+// for the tagged form while the same header with the tag moved AFTER the
+// colon resolved fine (call-site fanout, cf. #3537). The fix splices a shared
+// `(?:\s*\([^)\n]*\))?` fragment in immediately before the colon at every
+// builder. Parity assertion: the tagged header must resolve byte-identically
+// to the same header with the tag removed — the pre-colon tag is transparent
+// to resolution. A per-site fix without parity lets the next call-site drift
+// back undetected.
+describe('regressions: phase header parenthetical before the colon (#1729)', () => {
+  let tmpDir;
+
+  beforeEach(() => {
+    tmpDir = createTempProject();
+  });
+
+  afterEach(() => {
+    cleanup(tmpDir);
+  });
+
+  function writeRoadmap(phase26Header) {
+    fs.writeFileSync(
+      path.join(tmpDir, '.planning', 'ROADMAP.md'),
+      `# Roadmap\n\n${phase26Header}\n**Goal:** ship the adapters\n**Plans:** 2 plans\n\n### Phase 27: Coordinator playbook\n**Goal:** coordinate\n**Plans:** 1 plan\n`
+    );
+  }
+
+  test('get-phase resolves a header with a pre-colon parenthetical tag', () => {
+    writeRoadmap('### Phase 26 (Cluster B): Engine-adapter caveats');
+
+    const result = runGsdTools('roadmap get-phase 26', tmpDir);
+    assert.ok(result.success, `Command failed: ${result.error}`);
+
+    const out = JSON.parse(result.output);
+    assert.strictEqual(out.found, true, 'tagged header must be found (#1729)');
+    assert.strictEqual(out.phase_number, '26', 'phase number correct');
+    // The pre-colon tag is metadata, not title — it must not leak into the name.
+    assert.strictEqual(
+      out.phase_name,
+      'Engine-adapter caveats',
+      'pre-colon parenthetical must not leak into phase_name'
+    );
+  });
+
+  test('parity: tagged pre-colon header resolves to the same structured fields as the untagged header', () => {
+    // Identical fixture, two header forms. The pre-colon tag is transparent to
+    // resolution, so every STRUCTURED field must match. The verbatim `section`
+    // echo legitimately differs by exactly the tag text (the header line is
+    // returned as-authored), so it is compared separately below — not part of
+    // the parity surface.
+    writeRoadmap('### Phase 26 (Cluster B): Engine-adapter caveats');
+    const tagged = JSON.parse(runGsdTools('roadmap get-phase 26', tmpDir).output);
+
+    cleanup(tmpDir);
+    tmpDir = createTempProject();
+    writeRoadmap('### Phase 26: Engine-adapter caveats');
+    const untagged = JSON.parse(runGsdTools('roadmap get-phase 26', tmpDir).output);
+
+    const withoutSection = (o) => {
+      const { section: _section, ...rest } = o;
+      return rest;
+    };
+    assert.deepStrictEqual(
+      withoutSection(tagged),
+      withoutSection(untagged),
+      'pre-colon tag must be transparent: tagged and untagged headers yield identical structured fields'
+    );
+    // Non-vacuous guard: both forms actually resolved the phase (otherwise two
+    // found:false outputs would also compare equal — a vacuous parity pass).
+    assert.strictEqual(tagged.found, true, 'both forms must resolve the phase, not jointly no-op');
+    // The verbatim section echo for the tagged form preserves the tag as authored.
+    assert.match(
+      tagged.section,
+      /### Phase 26 \(Cluster B\): Engine-adapter caveats/,
+      'section echo must preserve the header exactly as authored, tag included'
+    );
+  });
+
+  test('get-phase resolves a decimal sub-phase header with a pre-colon tag', () => {
+    fs.writeFileSync(
+      path.join(tmpDir, '.planning', 'ROADMAP.md'),
+      `# Roadmap\n\n### Phase 26.1 (Cluster B): Adapter follow-up\n**Goal:** follow up\n**Plans:** 1 plan\n`
+    );
+
+    const result = runGsdTools('roadmap get-phase 26.1', tmpDir);
+    assert.ok(result.success, `Command failed: ${result.error}`);
+
+    const out = JSON.parse(result.output);
+    assert.strictEqual(out.found, true, 'tagged decimal header must be found (#1729)');
+    assert.strictEqual(out.phase_name, 'Adapter follow-up', 'decimal phase name extracted');
+  });
+});

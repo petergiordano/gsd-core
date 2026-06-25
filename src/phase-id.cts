@@ -83,6 +83,18 @@ function getPhaseDirFromPhaseId(phaseId: unknown, phaseName: string | null | und
 }
 
 /**
+ * #1729: optional regex fragment that tolerates a parenthetical tag placed
+ * BETWEEN the phase number and the colon in a ROADMAP/STATE phase header,
+ * e.g. `### Phase 26 (Cluster B): Engine-adapter caveats`. Splice this in
+ * immediately before the `:` (or `[:\s]` / `(?=[:\s])`) delimiter at every
+ * `Phase\s+<num> ... :` builder. It is optional and anchored on `\(`, so a
+ * header with no parenthetical (`### Phase 26: ...`) is matched exactly as
+ * before — no behaviour change, no capture-group shift (non-capturing group).
+ * Mirrors the `(?:\[[^\]]+\]\s*)?` tolerance that already precedes `Phase`.
+ */
+const OPTIONAL_PRECOLON_PAREN_SOURCE = '(?:\\s*\\([^)\\n]*\\))?';
+
+/**
  * Render a regex source fragment matching a phase number against ROADMAP/STATE
  * prose regardless of zero-padding on either side.
  */
@@ -220,6 +232,7 @@ function phaseTokenMatches(dirName: string, normalized: string): boolean {
 export = {
   escapeRegex,
   OPTIONAL_PROJECT_CODE_PREFIX_SOURCE,
+  OPTIONAL_PRECOLON_PAREN_SOURCE,
   stripProjectCodePrefix,
   normalizePhaseName,
   getMilestoneFromPhaseId,
